@@ -40,7 +40,7 @@ def poll(pob, ready, timeout, what):
 def search(pob, args):
     """Run one search in PoB and return the trade_results reply."""
     build = pob.ping().get("build_name")
-    if build != args.build:
+    if args.build and build != args.build:
         raise SystemExit(f"Open build is {build!r}, not {args.build!r}; nothing was searched.")
     level = args.max_level or pob._send_command("get_calcs").get("level")
     if not level:
@@ -60,7 +60,7 @@ def search(pob, args):
         if state["phase"] == "failed":
             raise SystemExit(f"Search failed: {state['notice'] or 'no reason given by PoB'}")
         pob.timeout = 30.0  # PoB recalculates the build once per listing
-        return pob._send_command("trade_results", {"limit": args.limit})
+        return {"build": build, **pob._send_command("trade_results", {"limit": args.limit})}
     finally:
         pob._send_command("trade_close")
 
@@ -116,7 +116,7 @@ def main():
     ap.add_argument("--max-level", type=int, help="default: the build's level")
     ap.add_argument("--limit", type=int, default=10, help="listings to show")
     ap.add_argument("--timeout", type=float, default=120, help="seconds to wait for results")
-    ap.add_argument("--build", default="Titan", help="name the open PoB build must have")
+    ap.add_argument("--build", help="stop unless the open PoB build has this name")
     ap.add_argument("--json", action="store_true", help="print the raw results")
     ap.add_argument("--html", help="also write the listings and links to this local page")
     args = ap.parse_args()
@@ -129,6 +129,7 @@ def main():
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return
+    print(f"Build: {result['build']}")
     print(f"{result['slot']}: {result['found']} listings, showing {len(result['items'])}")
     for number, item in enumerate(result["items"], 1):
         print(f"\n{number}. " + "\n".join(describe(item, result["baseline"])))

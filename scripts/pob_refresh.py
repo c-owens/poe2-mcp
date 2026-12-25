@@ -5,15 +5,16 @@ Uses Path of Building's own authorized character import through the MCP Bridge
 add-on. The open build is updated in PoB but not saved to disk.
 
 PoB pauses while its window is visible but unfocused, and keeps running while
-the window is hidden. If PoB is paused, its window is hidden for the few seconds
-this takes, then shown again without taking focus (Windows only).
+the window is hidden. Unless PoB has focus, its window is hidden for the few
+seconds this takes, then shown again without taking focus (Windows only).
 
-Usage: python scripts/pob_refresh.py [--build Titan] [--character NAME] [--wait SECONDS]
+Usage: python scripts/pob_refresh.py [--character NAME] [--build NAME] [--wait SECONDS]
 """
 
 import argparse
 import contextlib
 import ctypes
+import hashlib
 import re
 import sys
 import time
@@ -32,14 +33,21 @@ STATS = (
 
 @contextlib.contextmanager
 def awake_pob(wait):
-    """Yield a client for a responding PoB, hiding its paused window meanwhile."""
-    pob = PoBClient.find_bridge(timeout=1.5)
-    hwnd = None
-    if pob is None and sys.platform == "win32":
+    """Yield a client for a responding PoB, hiding its window unless it has focus.
+
+    An answer alone does not prove PoB will keep running: it still answers for a
+    moment after its window is shown again or loses focus.
+    """
+    pob = hwnd = show = None
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
         pids = (frame_pump.pid_listening_on(port) for port in PoBClient.BRIDGE_PORTS)
         pid = next((p for p in pids if p), None)
         hwnd = frame_pump.find_pob_window(pid) if pid else None
-    show = ctypes.windll.user32.ShowWindowAsync if hwnd else None
+        if hwnd == user32.GetForegroundWindow():
+            hwnd = None
+        show = user32.ShowWindowAsync
     try:
         if hwnd:
             show(ctypes.c_void_p(hwnd), 0)  # SW_HIDE
@@ -56,7 +64,7 @@ def awake_pob(wait):
 
 
 def snapshot(pob):
-    """Return (stats, items by slot, skill groups, main socket group) for the open build."""
+    """Return the open build's (stats, items by slot, skills, main group, character hash)."""
     result = pob._send_command("get_build", {"format": "xml"})
     root = ET.fromstring(result.get("xml") or result.get("build") or result.get("data"))
     items = {}
@@ -74,7 +82,34 @@ def snapshot(pob):
         for sk in root.iter("Skill")
         if sk.find("Gem") is not None and not sk.get("source")
     )
-    return pob._send_command("get_calcs"), gear, skills, root.find("Build").get("mainSocketGroup")
+    imported = root.find("Import")
+    char_hash = imported.get("lastCharacterHash") if imported is not None else None
+    main_group = root.find("Build").get("mainSocketGroup")
+    return pob._send_command("get_calcs"), gear, skills, main_group, char_hash
+
+
+def plain(text):
+    """Remove PoB colour codes."""
+    return re.sub(r"\^(x[0-9A-Fa-f]{6}|\d)", "", text or "")
+
+
+def pick_character(characters, last_hash, requested=None):
+    """Return the character to import: the requested one, else the build's own.
+
+    PoB stores the SHA-1 of the last imported character's name in the build.
+    Without a match, importing would overwrite a build made some other way.
+    """
+    for char in characters:
+        name = char["name"]
+        if name == requested if requested else hashlib.sha1(name.encode()).hexdigest() == last_hash:
+            return char
+    names = ", ".join(char["name"] for char in characters)
+    if requested:
+        raise SystemExit(f"Character {requested!r} not found in: {names}")
+    raise SystemExit(
+        "The open build was not imported from one of these characters; nothing was changed. "
+        f"To overwrite it, pass --character with one of: {names}"
+    )
 
 
 def wait_import(pob, success, timeout=30):
@@ -84,7 +119,7 @@ def wait_import(pob, success, timeout=30):
     while time.time() < deadline:
         time.sleep(0.5)
         state = pob._send_command("import_get_state")
-        status = re.sub(r"\^(x[0-9A-Fa-f]{6}|\d)", "", state.get("status", ""))
+        status = plain(state.get("status"))
         if success in status:
             return state
         if state.get("mode") not in ("IMPORTING", "DOWNLOADCHARLIST"):
@@ -94,7 +129,7 @@ def wait_import(pob, success, timeout=30):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--build", default="Titan", help="name the open PoB build must have")
+    ap.add_argument("--build", help="stop unless the open PoB build has this name")
     ap.add_argument("--character", help="default: the character last imported into this build")
     ap.add_argument("--wait", type=float, default=30, help="seconds to wait for PoB to answer")
     args = ap.parse_args()
@@ -107,21 +142,16 @@ def main():
 def refresh(pob, args):
     """Check the open build, re-import the character and print the differences."""
     name = pob.ping().get("build_name")
-    if name != args.build:
+    if args.build and name != args.build:
         raise SystemExit(f"Open build is {name!r}, not {args.build!r}; nothing was changed.")
+    print(f"Build: {name}")
 
     before = snapshot(pob)
     pob._send_command("import_download_list")
     state = wait_import(pob, "Character list successfully retrieved")
-    if args.character:
-        pob._send_command("import_select_char", {"name": args.character})
-    else:
-        index = state.get("sel_index")
-        chosen = next((c for c in state["characters"] if c["index"] == index), {})
-        detail = re.sub(r"\^(x[0-9A-Fa-f]{6}|\d)", "", chosen.get("detail") or "")
-        print(f"Character: {chosen.get('name')} ({detail})")
-        if before[0].get("ascendancy", "") not in detail:
-            raise SystemExit("Selected character's class differs from the build; use --character.")
+    chosen = pick_character(state["characters"], before[4], args.character)
+    print(f"Character: {chosen['name']} ({plain(chosen.get('detail'))})")
+    pob._send_command("import_select_char", {"name": chosen["name"]})
     # Tree before items: the reverse order can crash PoB (see commands.lua).
     pob._send_command("import_run", {"what": "tree"})
     wait_import(pob, "Passive tree and jewels successfully imported")
