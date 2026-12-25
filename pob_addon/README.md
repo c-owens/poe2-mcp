@@ -118,6 +118,14 @@ The bridge accepts JSON-RPC commands on port `49085`.
 | `import_select_char` | Select a character by name |
 | `import_run` | Import `tree` or `items` for the selected character |
 
+**Trade search (PoB's own Trader; read-only)**
+| Command | Description |
+|---------|-------------|
+| `trade_open` / `trade_close` | Open the Trader popup / close it if this opened it |
+| `trade_state` | Poll leagues, slots, search phase and notice |
+| `trade_search` | Press "Find best" for a slot (`league`, `max_price`, `currency`, `max_level`) |
+| `trade_results` | Listings with price, link and the build's stats wearing each item |
+
 > **Tip:** import the **passive tree before items** — importing a tree while a minion-summon is the main skill triggers a PoB crash (see poe2-mcp's bug report to upstream PoB).
 
 ### Example JSON-RPC Request

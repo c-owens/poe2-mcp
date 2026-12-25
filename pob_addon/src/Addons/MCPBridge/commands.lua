@@ -1171,6 +1171,208 @@ function MCPCommands.import_run(params)
     return { success = true, started = what }
 end
 
+-------------------------------------------------------------------------------
+-- TRADE SEARCH: drives PoB's own Trader popup ("Find best"), so PoB's login,
+-- query weights and rate limiting apply unchanged. Read-only: nothing here
+-- buys, whispers or imports an item. Work finishes on later frames, so the
+-- client polls trade_state: trade_open -> trade_search -> trade_results ->
+-- trade_close.
+-------------------------------------------------------------------------------
+
+local tradeOpenedHere = false
+local tradeRow = nil
+
+local TRADE_STATS = {
+    "Life", "Mana", "EnergyShield", "Armour", "Evasion", "Spirit",
+    "FireResist", "ColdResist", "LightningResist", "ChaosResist",
+    "Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt",
+    "AverageDamage", "TotalDPS", "CombinedDPS", "TotalEHP", "ManaCost",
+    "ManaRegenRecovery", "EffectiveMovementSpeedMod",
+}
+
+local function plainText(value)
+    if type(value) == "function" then value = value() end
+    return (tostring(value or ""):gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""))
+end
+
+local function getTrader()
+    local b = getActiveBuild()
+    local trader = b and b.itemsTab and b.itemsTab.tradeQuery
+    if not trader then return nil, nil, "No build/trader" end
+    return trader, launch.main
+end
+
+-- True when the Trader is the popup in front.
+local function traderInFront(trader, m)
+    return m.popups[1] ~= nil and m.popups[1].controls == trader.controls
+end
+
+local function tradeRowPhase(trader, row)
+    local generator = trader.tradeQueryGenerator
+    if generator and generator.calcContext and generator.calcContext.co then return "calculating" end
+    local button = trader.controls["priceButton" .. row]
+    if button and button.label == "Searching..." then return "searching" end
+    if trader.resultTbl[row] then return "done" end
+    return "failed"
+end
+
+-- Open the Trader popup (reuses it when the user already has it open).
+function MCPCommands.trade_open(params)
+    local trader, m, err = getTrader()
+    if not trader then return nil, err end
+    if not (m.api and m.api.authToken) then
+        return nil, "Path of Building is not logged in to pathofexile.com"
+    end
+    if traderInFront(trader, m) then
+        tradeOpenedHere = false
+    elseif m.popups[1] then
+        return nil, "Another Path of Building popup is open; close it first"
+    else
+        trader:PriceItem()
+        tradeOpenedHere = true
+    end
+    tradeRow = nil
+    return { success = true, opened = tradeOpenedHere }
+end
+
+-- Report the league list, slots and the progress of the current search.
+function MCPCommands.trade_state(params)
+    local trader, m, err = getTrader()
+    if not trader then return nil, err end
+    local leagues, slots = {}, {}
+    local dropdown = trader.controls.league
+    for _, league in ipairs(dropdown and dropdown.list or {}) do table.insert(leagues, league) end
+    for _, slot in ipairs(trader.slotTables) do
+        if not slot.unique and not slot.nodeId then table.insert(slots, slot.slotName) end
+    end
+    return {
+        open = traderInFront(trader, m),
+        league = trader.pbLeague,
+        leagues = leagues,
+        slots = slots,
+        phase = tradeRow and tradeRowPhase(trader, tradeRow) or "idle",
+        notice = trader.controls.pbNotice and plainText(trader.controls.pbNotice.label) or "",
+    }
+end
+
+-- Start "Find best" for one gear slot.
+-- params: { slot, league, max_price?, currency?, max_level? }. currency is a
+-- name from PoB's price list; default is its first entry, Exalted Orb Equivalent.
+function MCPCommands.trade_search(params)
+    local trader, m, err = getTrader()
+    if not trader then return nil, err end
+    if not traderInFront(trader, m) then return nil, "Trader is not open (call trade_open first)" end
+
+    local row
+    for index, slot in ipairs(trader.slotTables) do
+        if slot.slotName == params.slot and not slot.unique and not slot.nodeId then row = index end
+    end
+    if not row then return nil, "Unknown slot: " .. tostring(params.slot) end
+    if tradeRow and (tradeRowPhase(trader, tradeRow) == "calculating"
+        or tradeRowPhase(trader, tradeRow) == "searching") then
+        return nil, "A search is already running"
+    end
+
+    local dropdown = trader.controls.league
+    for index, league in ipairs(dropdown.list) do
+        if league == params.league then dropdown:SetSel(index) end
+    end
+    if not params.league or trader.pbLeague ~= params.league then
+        return nil, "League not available: " .. tostring(params.league)
+    end
+
+    if trader.resultTbl[row] then trader:ResetResultRow(row) end
+    trader.controls["bestButton" .. row].onClick()
+    local options = m.popups[1] and m.popups[1].controls
+    if not (options and options.generateQuery) then
+        return nil, "Path of Building did not open its search options"
+    end
+    local function cancel(message)
+        m:ClosePopup()
+        return nil, message
+    end
+    options.maxPrice.buf = params.max_price and tostring(params.max_price) or ""
+    options.maxPriceType.selIndex = 1
+    if params.currency then
+        options.maxPriceType:SelByValue(params.currency)
+        if options.maxPriceType:GetSelValue() ~= params.currency then
+            return cancel("Unknown currency: " .. tostring(params.currency))
+        end
+    end
+    options.maxLevel.buf = params.max_level and tostring(params.max_level) or ""
+    options.generateQuery.onClick()
+    tradeRow = row
+    return { success = true, slot = params.slot, league = trader.pbLeague }
+end
+
+-- Trade site link that shows one listing, built the way PoB's own button does.
+local function listingUrl(trader, row, result)
+    local json, helpers = require("dkjson"), require("Classes.TradeHelpers")
+    local query = json.decode(trader.lastQueries[row]).query
+    local weight = tonumber(result.weight)
+    if weight and query.stats[1].type == "weight" then
+        query.stats[1].value = { min = math.floor(weight) - 1, max = math.ceil(weight) + 1 }
+    end
+    query.filters = query.filters or {}
+    query.filters.trade_filters = query.filters.trade_filters or { filters = {} }
+    query.filters.trade_filters.filters.account = { input = result.trader }
+    local encoded = helpers.B64GzipEncode(json.encode(query))
+    return "https://www.pathofexile.com/trade2/search/" .. trader.pbRealm .. "/"
+        .. trader.pbLeague:gsub(" ", "%%20") .. "/" .. encoded
+end
+
+local function tradeStats(output)
+    local stats = {}
+    for _, key in ipairs(TRADE_STATS) do
+        if type(output[key]) == "number" then stats[key] = output[key] end
+    end
+    return stats
+end
+
+-- Return the found listings in PoB's order, each with the stats the build
+-- would have wearing it. params: { limit? } (default 10)
+function MCPCommands.trade_results(params)
+    local trader, _, err = getTrader()
+    if not trader then return nil, err end
+    if not tradeRow or tradeRowPhase(trader, tradeRow) ~= "done" then
+        return nil, "No finished trade search"
+    end
+    local row = tradeRow
+    local slot = trader.slotTables[row]
+    local calcFunc, baseOutput = trader.itemsTab.build.calcsTab:GetMiscCalculator()
+    local baseline = tradeStats(baseOutput)
+    local items = {}
+    for position, sorted in ipairs(trader.sortedResultTbl[row]) do
+        if position > (params.limit or 10) then break end
+        local result = trader.resultTbl[row][sorted.index]
+        local item = new("Item"):Item(result.item_string)
+        local evaluation = trader:GetResultEvaluation(row, sorted.index)
+        local score = evaluation and trader:GetResultScorePercent(evaluation[1])
+        local ok, url = pcall(listingUrl, trader, row, result)
+        table.insert(items, {
+            text = result.item_string,
+            amount = result.amount,
+            currency = result.currency,
+            score_percent = score,
+            stats = tradeStats(calcFunc({ repSlotName = slot.fullName or slot.slotName, repItem = item })),
+            url = ok and url or nil,
+        })
+    end
+    return { slot = slot.slotName, found = #trader.sortedResultTbl[row], baseline = baseline, items = items }
+end
+
+-- Close the Trader popup if trade_open opened it.
+function MCPCommands.trade_close(params)
+    local trader, m, err = getTrader()
+    if not trader then return nil, err end
+    local close = tradeOpenedHere and traderInFront(trader, m)
+    if close then
+        m:ClosePopup()
+        tradeOpenedHere = false
+    end
+    return { success = true, closed = close }
+end
+
 -- Replace an existing socket group's gems IN PLACE (keeps the group's slot and
 -- the rest of the build, e.g. corpse-generating skills, intact). Lets the MCP
 -- swap support gems and measure the delta without clearing the whole build.
