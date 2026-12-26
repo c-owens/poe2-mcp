@@ -4,9 +4,13 @@ Skipped when lupa is not installed. The stub mirrors how PoB's TradeQuery and
 its "Query Options" popup hand control back and forth.
 """
 
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+from pob_trade import load_stats, resolve_stat  # noqa: E402
 
 COMMANDS_LUA = (
     Path(__file__).resolve().parent.parent
@@ -123,6 +127,19 @@ def test_bad_input_leaves_only_the_trader_open(lua, params, message):
     assert lua.eval("#main.popups") == 1
 
 
+def test_required_stats_reach_the_query_only_when_given(lua):
+    lua.execute('call("trade_open")')
+    lua.execute('assert(call("trade_search", { slot = "Ring 2", league = "Standard" }))')
+    assert lua.eval("trader.tradeQueryGenerator.calcContext.requiredMods") is None
+    lua.execute("finish(2)")
+    lua.execute(
+        'assert(call("trade_search", { slot = "Ring 2", league = "Standard",'
+        ' required = { { id = "explicit.stat_1", min = 15 } } }))'
+    )
+    mod = lua.eval("trader.tradeQueryGenerator.calcContext.requiredMods")[1]
+    assert (mod["tradeId"], mod["value"]) == ("explicit.stat_1", 15)
+
+
 def test_open_respects_login_and_other_popups(lua):
     lua.execute("main.popups[1] = { controls = {} }")
     assert "popup" in lua.eval('call("trade_open")')[1]
@@ -145,3 +162,57 @@ def test_no_results_is_reported_as_failed_with_plain_notice(lua):
     lua.execute('trader.controls.pbNotice.label = "^xFF0000No Matching ^7Results"')
     assert lua.eval('call("trade_state").phase') == "failed"
     assert lua.eval('call("trade_state").notice') == "No Matching Results"
+
+
+def query_mods(*stats):
+    """Build a QueryMods.lua like PoB's: (section, hash, slot category, text)."""
+    out = "return {\n"
+    for section in ("Explicit", "Implicit"):
+        out += f'\t["{section}"] = {{\n'
+        for kind, number, category, text in stats:
+            if kind == section:
+                out += (
+                    f'\t\t["{number}"] = {{\n\t\t\t["{category}"] = {{\n\t\t\t\t["max"] = 9,\n'
+                    f'\t\t\t}},\n\t\t\t["tradeMod"] = {{\n\t\t\t\t["id"] = "{kind.lower()}.stat_{number}",\n'
+                    f'\t\t\t\t["text"] = "{text}",\n\t\t\t}},\n\t\t}},\n'
+                )
+        out += "\t},\n"
+    return out + "}\n"
+
+
+DATA = query_mods(
+    ("Explicit", 1, "Ring", "#% to Chaos Resistance"),
+    ("Explicit", 2, "Ring", "#% to Fire and Chaos Resistances"),
+    ("Explicit", 3, "Ring", "# to maximum Life"),
+    ("Explicit", 4, "Ring", "#% increased maximum Life"),
+    ("Explicit", 5, "Boots", "#% increased Movement Speed"),
+    ("Explicit", 6, "Chest", "# to Armour"),
+    ("Implicit", 7, "Ring", "# to Strength"),
+)
+
+
+def test_stats_are_explicit_and_fit_the_slot():
+    assert list(load_stats("Ring 2", DATA)) == [f"explicit.stat_{n}" for n in (1, 2, 3, 4)]
+    assert list(load_stats("Body Armour", DATA)) == ["explicit.stat_6"]
+    assert len(load_stats("Weapon 1", DATA)) == 6
+
+
+def test_stat_is_found_by_words_or_id():
+    ring = load_stats("Ring 1", DATA)
+    assert resolve_stat("chaos resistance=10", ring)[:2] == ("explicit.stat_1", 10)
+    assert resolve_stat("to maximum life", ring)[:2] == ("explicit.stat_3", 1)
+    assert resolve_stat("explicit.stat_4=5", ring)[:2] == ("explicit.stat_4", 5)
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("maximum life=50", "several stats"),
+        ("movement speed=15", "no stat for this slot"),
+        ("=5", "no stat for this slot"),
+        ("chaos resistance=lots", "Not a number"),
+    ],
+)
+def test_unclear_stat_stops_instead_of_guessing(text, message):
+    with pytest.raises(SystemExit, match=message):
+        resolve_stat(text, load_stats("Ring 1", DATA))

@@ -1256,7 +1256,8 @@ function MCPCommands.trade_state(params)
 end
 
 -- Start "Find best" for one gear slot.
--- params: { slot, league, max_price?, currency?, max_level? }. currency is a
+-- params: { slot, league, max_price?, currency?, max_level?, required? }.
+-- required is a list of { id = trade stat id, min = value }. currency is a
 -- name from PoB's price list; default is its first entry, Exalted Orb Equivalent.
 function MCPCommands.trade_search(params)
     local trader, m, err = getTrader()
@@ -1301,6 +1302,14 @@ function MCPCommands.trade_search(params)
     end
     options.maxLevel.buf = params.max_level and tostring(params.max_level) or ""
     options.generateQuery.onClick()
+    -- PoB builds the query on a later frame, so requirements can be added now.
+    if params.required and #params.required > 0 then
+        local required = {}
+        for _, mod in ipairs(params.required) do
+            table.insert(required, { tradeId = mod.id, value = mod.min })
+        end
+        trader.tradeQueryGenerator.calcContext.requiredMods = required
+    end
     tradeRow = row
     return { success = true, slot = params.slot, league = trader.pbLeague }
 end

@@ -6,6 +6,7 @@ each listing with its price, mods, link and effect on the open build. PoB does
 the login and rate limiting. Nothing is bought, whispered or equipped.
 
 Usage: python scripts/pob_trade.py "Ring 2" --league NAME [--max-price 5] [--json]
+       ... --require "chaos resistance=10" --require "to maximum life=50"
 """
 
 import argparse
@@ -17,7 +18,9 @@ import time
 from pathlib import Path
 
 from pob_refresh import awake_pob  # also puts the repo root on sys.path
+
 from src.pob.client import PoBCommandError, PoBConnectionError
+from src.pob.installer import find_pob_installation
 
 SHOWN = (
     "Life Mana EnergyShield Armour Evasion Spirit FireResist ColdResist LightningResist "
@@ -37,6 +40,65 @@ def poll(pob, ready, timeout, what):
     raise SystemExit(f"Timed out {what}. {state.get('notice', '')}".strip())
 
 
+def load_stats(slot, data=None):
+    """Return {trade id: text} of the explicit stats PoB knows for this slot.
+
+    Read from PoB's own Data/QueryMods.lua, so new stats need no code here.
+    Weapon slots return the stats of every weapon type.
+    """
+    if data is None:
+        root = find_pob_installation()
+        paths = [root / "Data/QueryMods.lua", root / "src/Data/QueryMods.lua"] if root else []
+        path = next((p for p in paths if p.is_file()), None)
+        if path is None:
+            raise SystemExit("Path of Building's Data/QueryMods.lua was not found.")
+        data = path.read_text(encoding="utf-8")
+    name = re.sub(r" \d+( Swap)?$", "", slot)
+    category = {"Body Armour": "Chest", "Weapon": None}.get(name, name)
+    if name == "Flask":
+        category = "LifeFlask" if slot.endswith("1") else "ManaFlask"
+    explicit = re.search(r'^\t\["Explicit"\] = \{\n(.*?)^\t\}', data, re.M | re.S)
+    stats = {}
+    for block in re.split(r'^\t\t\["', explicit.group(1) if explicit else "", flags=re.M)[1:]:
+        found = re.search(r'\["id"\] = "([^"]+)",\s*\["text"\] = "([^"]*)"', block)
+        if found and (category is None or f'\n\t\t\t["{category}"]' in block):
+            stats[found[1]] = found[2]
+    return stats
+
+
+def resolve_stat(requirement, stats):
+    """Turn "stat words=minimum" into (trade id, minimum, stat text).
+
+    The stat must contain every given word; the one with the fewest other words
+    wins. A tie or no match stops with the choices, so nothing is guessed.
+    """
+    name, _, minimum = requirement.partition("=")
+    name = name.strip()
+    try:
+        minimum = float(minimum or 1)
+    except ValueError:
+        raise SystemExit(f"Not a number in --require {requirement!r}") from None
+    if name in stats:
+        return name, minimum, stats[name]
+
+    def words(text):
+        return re.findall(r"[a-z]+", text.lower())
+
+    wanted = words(name)
+    matches = [
+        (len(words(text)) - len(wanted), text, stat)
+        for stat, text in stats.items()
+        if wanted and set(wanted) <= set(words(text))
+    ]
+    matches.sort()
+    best = [m for m in matches if m[0] == matches[0][0]]
+    if len(best) != 1:
+        listed = "".join(f"\n  {stat}  {text}" for _, text, stat in matches[:15])
+        problem = "matches several stats" if matches else "matches no stat for this slot"
+        raise SystemExit(f"{name!r} {problem}; use more words or an id.{listed}")
+    return best[0][2], minimum, best[0][1]
+
+
 def search(pob, args):
     """Run one search in PoB and return the trade_results reply."""
     build = pob.ping().get("build_name")
@@ -53,6 +115,8 @@ def search(pob, args):
             params["max_price"] = args.max_price
         if args.currency:
             params["currency"] = args.currency
+        if args.required:
+            params["required"] = [{"id": i, "min": least} for i, least, _ in args.required]
         pob._send_command("trade_search", params)
         state = poll(
             pob, lambda s: s["phase"] in ("done", "failed"), args.timeout, "waiting for results"
@@ -114,6 +178,13 @@ def main():
     ap.add_argument("--max-price", type=int)
     ap.add_argument("--currency", help='e.g. "Exalted Orb"; default: any, as exalted equivalent')
     ap.add_argument("--max-level", type=int, help="default: the build's level")
+    ap.add_argument(
+        "--require",
+        action="append",
+        default=[],
+        metavar="STAT=MIN",
+        help='only listings with this stat, e.g. "movement speed=15"; repeat to require several',
+    )
     ap.add_argument("--limit", type=int, default=10, help="listings to show")
     ap.add_argument("--timeout", type=float, default=120, help="seconds to wait for results")
     ap.add_argument("--build", help="stop unless the open PoB build has this name")
@@ -121,6 +192,10 @@ def main():
     ap.add_argument("--html", help="also write the listings and links to this local page")
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
+    stats = load_stats(args.slot) if args.require else {}
+    args.required = [resolve_stat(text, stats) for text in args.require]
+    for _, least, text in args.required:
+        print(f"Requiring: {text} (at least {least:g})", file=sys.stderr)
 
     with awake_pob(30) as pob:
         result = search(pob, args)
