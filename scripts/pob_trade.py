@@ -57,6 +57,8 @@ def load_stats(slot, data=None):
     category = {"Body Armour": "Chest", "Weapon": None}.get(name, name)
     if name == "Flask":
         category = "LifeFlask" if slot.endswith("1") else "ManaFlask"
+    if name.startswith("Socket #"):
+        category = "BaseJewel"
     explicit = re.search(r'^\t\["Explicit"\] = \{\n(.*?)^\t\}', data, re.M | re.S)
     stats = {}
     for block in re.split(r'^\t\t\["', explicit.group(1) if explicit else "", flags=re.M)[1:]:
@@ -173,7 +175,7 @@ def write_page(path, result):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("slot", help='PoB slot name, for example "Ring 2" or "Body Armour"')
+    ap.add_argument("slot", help='PoB slot name, e.g. "Ring 2", "Body Armour" or "Socket #1"')
     ap.add_argument("--league", required=True)
     ap.add_argument("--max-price", type=int)
     ap.add_argument("--currency", help='e.g. "Exalted Orb"; default: any, as exalted equivalent')

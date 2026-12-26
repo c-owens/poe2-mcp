@@ -1228,6 +1228,8 @@ function MCPCommands.trade_open(params)
     elseif m.popups[1] then
         return nil, "Another Path of Building popup is open; close it first"
     else
+        -- PoB names the active jewel sockets only once its Items tab was drawn.
+        trader.itemsTab:UpdateSockets()
         trader:PriceItem()
         tradeOpenedHere = true
     end
@@ -1243,7 +1245,7 @@ function MCPCommands.trade_state(params)
     local dropdown = trader.controls.league
     for _, league in ipairs(dropdown and dropdown.list or {}) do table.insert(leagues, league) end
     for _, slot in ipairs(trader.slotTables) do
-        if not slot.unique and not slot.nodeId then table.insert(slots, slot.slotName) end
+        if not slot.unique then table.insert(slots, slot.slotName) end
     end
     return {
         open = traderInFront(trader, m),
@@ -1255,7 +1257,7 @@ function MCPCommands.trade_state(params)
     }
 end
 
--- Start "Find best" for one gear slot.
+-- Start "Find best" for one gear slot or passive tree jewel socket.
 -- params: { slot, league, max_price?, currency?, max_level?, required? }.
 -- required is a list of { id = trade stat id, min = value }. currency is a
 -- name from PoB's price list; default is its first entry, Exalted Orb Equivalent.
@@ -1266,7 +1268,7 @@ function MCPCommands.trade_search(params)
 
     local row
     for index, slot in ipairs(trader.slotTables) do
-        if slot.slotName == params.slot and not slot.unique and not slot.nodeId then row = index end
+        if slot.slotName == params.slot and not slot.unique then row = index end
     end
     if not row then return nil, "Unknown slot: " .. tostring(params.slot) end
     if tradeRow and (tradeRowPhase(trader, tradeRow) == "calculating"
@@ -1348,6 +1350,8 @@ function MCPCommands.trade_results(params)
     end
     local row = tradeRow
     local slot = trader.slotTables[row]
+    -- Passive tree jewel sockets are calculated under their node id.
+    local slotName = slot.nodeId and ("Jewel " .. slot.nodeId) or slot.fullName or slot.slotName
     local calcFunc, baseOutput = trader.itemsTab.build.calcsTab:GetMiscCalculator()
     local baseline = tradeStats(baseOutput)
     local items = {}
@@ -1363,7 +1367,7 @@ function MCPCommands.trade_results(params)
             amount = result.amount,
             currency = result.currency,
             score_percent = score,
-            stats = tradeStats(calcFunc({ repSlotName = slot.fullName or slot.slotName, repItem = item })),
+            stats = tradeStats(calcFunc({ repSlotName = slotName, repItem = item })),
             url = ok and url or nil,
         })
     end

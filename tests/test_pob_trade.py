@@ -39,7 +39,7 @@ local function dropdown(list)
     GetSelValue = function(self) return self.list[self.selIndex] end }
 end
 trader = { slotTables = { { slotName = "Ring 1" }, { slotName = "Ring 2" },
-             { slotName = "Socket #1", nodeId = 5 }, { slotName = "Megalomaniac", unique = true } },
+             { slotName = "Socket", nodeId = 5 }, { slotName = "Megalomaniac", unique = true } },
   controls = {}, resultTbl = {}, sortedResultTbl = {}, lastQueries = {},
   pbRealm = "poe2", pbLeague = "Standard", tradeQueryGenerator = { calcContext = {} } }
 main = { popups = {}, api = { authToken = "secret" } }
@@ -66,9 +66,9 @@ function trader:ResetResultRow(row) self.resultTbl[row] = nil end
 function trader:GetResultEvaluation() return { {} } end
 function trader:GetResultScorePercent() return 12.5 end
 build = { calcsTab = { GetMiscCalculator = function()
-    return function(o) assert(o.repSlotName == "Ring 2" and o.repItem.raw); return { Life = 750, Note = "x" } end, { Life = 700 }
+    return function(o) repSlot = o.repSlotName; assert(o.repItem.raw); return { Life = 750, Note = "x" } end, { Life = 700 }
   end }, itemsTab = { tradeQuery = trader } }
-trader.itemsTab = { build = build }
+trader.itemsTab = { build = build, UpdateSockets = function() trader.slotTables[3].slotName = "Socket #1" end }
 function finish(row)
   trader.tradeQueryGenerator.calcContext.co = nil
   trader.lastQueries[row] = "{}"
@@ -107,6 +107,7 @@ def test_search_flow_and_results(lua):
     item = result["items"][1]
     assert item["text"] == "B" and item["score_percent"] == 12.5
     assert dict(item["stats"]) == {"Life": 750}
+    assert lua.eval("repSlot") == "Ring 2"
     assert item["url"] == "https://www.pathofexile.com/trade2/search/poe2/My%20League/ENC-U8"
     assert lua.eval('call("trade_close").closed') is True
     assert lua.eval("#main.popups") == 0
@@ -115,7 +116,7 @@ def test_search_flow_and_results(lua):
 @pytest.mark.parametrize(
     "params, message",
     [
-        ('{ slot = "Socket #1", league = "Standard" }', "Unknown slot"),
+        ('{ slot = "Megalomaniac", league = "Standard" }', "Unknown slot"),
         ('{ slot = "Ring 2", league = "Nope" }', "League not available"),
         ('{ slot = "Ring 2", league = "Standard", currency = "Gold" }', "Unknown currency"),
     ],
@@ -125,6 +126,15 @@ def test_bad_input_leaves_only_the_trader_open(lua, params, message):
     result, error = lua.eval(f'call("trade_search", {params})')
     assert result is None and message in error
     assert lua.eval("#main.popups") == 1
+
+
+def test_jewel_socket_is_searched_and_calculated_by_node(lua):
+    lua.execute('call("trade_open")')
+    assert "Socket #1" in list(lua.eval('call("trade_state").slots').values())
+    lua.execute('assert(call("trade_search", { slot = "Socket #1", league = "Standard" }))')
+    lua.execute("finish(3)")
+    assert lua.eval('call("trade_results").found') == 2
+    assert lua.eval("repSlot") == "Jewel 5"
 
 
 def test_required_stats_reach_the_query_only_when_given(lua):
@@ -187,6 +197,7 @@ DATA = query_mods(
     ("Explicit", 4, "Ring", "#% increased maximum Life"),
     ("Explicit", 5, "Boots", "#% increased Movement Speed"),
     ("Explicit", 6, "Chest", "# to Armour"),
+    ("Explicit", 8, "BaseJewel", "#% increased Damage"),
     ("Implicit", 7, "Ring", "# to Strength"),
 )
 
@@ -194,7 +205,8 @@ DATA = query_mods(
 def test_stats_are_explicit_and_fit_the_slot():
     assert list(load_stats("Ring 2", DATA)) == [f"explicit.stat_{n}" for n in (1, 2, 3, 4)]
     assert list(load_stats("Body Armour", DATA)) == ["explicit.stat_6"]
-    assert len(load_stats("Weapon 1", DATA)) == 6
+    assert list(load_stats("Socket #1", DATA)) == ["explicit.stat_8"]
+    assert len(load_stats("Weapon 1", DATA)) == 7
 
 
 def test_stat_is_found_by_words_or_id():
