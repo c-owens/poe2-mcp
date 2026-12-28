@@ -22,6 +22,7 @@ Index is built lazily on first query and cached for the process.
 
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -36,6 +37,7 @@ class StatSourceIndex:
             data_dir = Path(__file__).parent.parent.parent / "data"
         self.data_dir = Path(data_dir)
         self._built = False
+        self._build_lock = threading.Lock()
         # stat_id -> sorted list of skill display names
         self._skill_index: Dict[str, List[str]] = {}
         # stat_id -> list of {mod_id, display_name, generation_type}
@@ -52,11 +54,18 @@ class StatSourceIndex:
     def _ensure_built(self):
         if self._built:
             return
-        self._built = True
-        self._build_skill_index()
-        self._build_mod_index()
-        self._build_passive_nodes()
-        self._build_ascendancy_nodes()
+        # Queries run in worker threads. _built is set last, so a second query
+        # waits for the index instead of searching a half-built one.
+        with self._build_lock:
+            if self._built:
+                return
+            try:
+                self._build_skill_index()
+                self._build_mod_index()
+                self._build_passive_nodes()
+                self._build_ascendancy_nodes()
+            finally:
+                self._built = True
         logger.info(
             f"StatSourceIndex built: {len(self._skill_index)} skill stat_ids, "
             f"{len(self._mod_index)} mod stat_ids, "
@@ -251,6 +260,8 @@ class StatSourceIndex:
               "passive_nodes": [node entries],            # text/name match
               "ascendancy_nodes": [node entries],         # text/name match
               "ascendancy_data_available": bool,
+              "totals": {category: matches before the cap},
+              "stat_totals": {category: {stat_id: sources before the cap}},
             }
         """
         self._ensure_built()
@@ -262,21 +273,25 @@ class StatSourceIndex:
             "passive_nodes": [],
             "ascendancy_nodes": [],
             "ascendancy_data_available": bool(self._ascendancy_nodes),
+            "totals": {"skills": 0, "mods": 0, "passive_nodes": 0, "ascendancy_nodes": 0},
+            "stat_totals": {"skills": {}, "mods": {}},
         }
+        totals, stat_totals = result["totals"], result["stat_totals"]
         if not q:
             return result
 
-        skill_hits = 0
         for stat_id, skills in self._skill_index.items():
             if q in stat_id.lower():
-                result["skills"][stat_id] = skills[:limit_per_source]
-                skill_hits += 1
-                if skill_hits >= limit_per_source:
-                    break
+                totals["skills"] += 1
+                if totals["skills"] <= limit_per_source:
+                    result["skills"][stat_id] = skills[:limit_per_source]
+                    stat_totals["skills"][stat_id] = len(skills)
 
-        mod_hits = 0
         for stat_id, mods in self._mod_index.items():
             if q in stat_id.lower():
+                totals["mods"] += 1
+                if totals["mods"] > limit_per_source:
+                    continue
                 # Dedupe, keep first occurrence. Many mods (IMPLICITs on
                 # uniques/monsters/maps) have an EMPTY display_name, so keying
                 # solely on it collapses distinct mods into one — fall back to
@@ -292,21 +307,19 @@ class StatSourceIndex:
                         seen.add(key)
                         unique.append(m)
                 result["mods"][stat_id] = unique[:limit_per_source]
-                mod_hits += 1
-                if mod_hits >= limit_per_source:
-                    break
+                stat_totals["mods"][stat_id] = len(unique)
 
         for node in self._passive_nodes:
             if q in node["name"].lower() or any(q in s.lower() for s in node["stats"]):
-                result["passive_nodes"].append(node)
-                if len(result["passive_nodes"]) >= limit_per_source:
-                    break
+                totals["passive_nodes"] += 1
+                if totals["passive_nodes"] <= limit_per_source:
+                    result["passive_nodes"].append(node)
 
         for node in self._ascendancy_nodes:
             if q in node["name"].lower() or any(q in s.lower() for s in node["stats"]):
-                result["ascendancy_nodes"].append(node)
-                if len(result["ascendancy_nodes"]) >= limit_per_source:
-                    break
+                totals["ascendancy_nodes"] += 1
+                if totals["ascendancy_nodes"] <= limit_per_source:
+                    result["ascendancy_nodes"].append(node)
 
         return result
 
