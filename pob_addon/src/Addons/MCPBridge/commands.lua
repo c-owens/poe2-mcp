@@ -1261,6 +1261,29 @@ end
 -- params: { slot, league, max_price?, currency?, max_level?, required? }.
 -- required is a list of { id = trade stat id, min = value }. currency is a
 -- name from PoB's price list; default is its first entry, Exalted Orb Equivalent.
+-- PoB fills each query up to the trade site's complexity limit as PoB knows it.
+-- When the site lowers that limit every search fails, so allow a smaller cap:
+-- only the max_stats most valuable stats are kept, in PoB's own order.
+local function capSearchStats(generator, maxStats)
+    generator.mcpMaxStats = maxStats
+    if generator.mcpCapped or not generator.FinishQuery then return end
+    generator.mcpCapped = true
+    local finishQuery = generator.FinishQuery
+    function generator:FinishQuery(...)
+        local weights, cap = self.modWeights, self.mcpMaxStats
+        if cap and weights and #weights > cap then
+            table.sort(weights, function(a, b)
+                if a.meanStatDiff == b.meanStatDiff then
+                    return math.abs(a.weight) > math.abs(b.weight)
+                end
+                return a.meanStatDiff > b.meanStatDiff
+            end)
+            for index = #weights, cap + 1, -1 do weights[index] = nil end
+        end
+        return finishQuery(self, ...)
+    end
+end
+
 function MCPCommands.trade_search(params)
     local trader, m, err = getTrader()
     if not trader then return nil, err end
@@ -1303,6 +1326,7 @@ function MCPCommands.trade_search(params)
         end
     end
     options.maxLevel.buf = params.max_level and tostring(params.max_level) or ""
+    capSearchStats(trader.tradeQueryGenerator, params.max_stats)
     options.generateQuery.onClick()
     -- PoB builds the query on a later frame, so requirements can be added now.
     if params.required and #params.required > 0 then

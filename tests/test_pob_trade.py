@@ -4,13 +4,15 @@ Skipped when lupa is not installed. The stub mirrors how PoB's TradeQuery and
 its "Query Options" popup hand control back and forth.
 """
 
+import re
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-from pob_trade import load_stats, resolve_stat  # noqa: E402
+import pob_trade  # noqa: E402
+from pob_trade import load_stats, parse_item, resolve_stat, write_page  # noqa: E402
 
 COMMANDS_LUA = (
     Path(__file__).resolve().parent.parent
@@ -228,3 +230,272 @@ def test_stat_is_found_by_words_or_id():
 def test_unclear_stat_stops_instead_of_guessing(text, message):
     with pytest.raises(SystemExit, match=message):
         resolve_stat(text, load_stats("Ring 1", DATA))
+
+
+JEWEL = """Rarity: RARE
+Phoenix <Scar>
+Ruby
+Unique ID: abc
+Item Level: 67
+LevelReq: 0
+Implicits: 0
+{range:1}16% increased Critical Damage Bonus
+Damage Penetrates 8% Fire Resistance
+Corrupted"""
+
+
+def test_item_text_is_split_into_name_fields_and_mods():
+    name, fields, mods = parse_item(JEWEL)
+    assert name == "Phoenix <Scar>"
+    assert fields == [
+        ("Rarity", "RARE"),
+        ("Base", "Ruby"),
+        ("Item Level", "67"),
+        ("LevelReq", "0"),
+    ]
+    assert mods == [
+        "16% increased Critical Damage Bonus",
+        "Damage Penetrates 8% Fire Resistance",
+        "Corrupted",
+    ]
+
+
+def test_magic_item_keeps_its_one_line_name():
+    assert parse_item("Rarity: MAGIC\nSharp Ruby\n5% increased Damage") == (
+        "Sharp Ruby",
+        [("Rarity", "MAGIC")],
+        ["5% increased Damage"],
+    )
+
+
+SAMPLE_PAGE = Path(__file__).resolve().parent / "fixtures" / "trade_page_sample.html"
+SAMPLE = {
+    "slot": "Sample page: Ring 2 (made-up items)",
+    "baseline": {
+        "TotalDPS": 1000,
+        "TotalEHP": 4000,
+        "Str": 85,
+        "FireResist": 75,
+        "ColdResist": 75,
+        "ChaosResist": 0,
+    },
+    "items": [
+        {
+            "text": "Rarity: RARE\nSample Loop\nAmethyst Ring\nItem Level: 67\nLevelReq: 50\n"
+            "Implicits: 1\n+10% to Chaos Resistance\n+60 to maximum Life\n"
+            "12% increased Attack Damage <test>",
+            "amount": 2,
+            "currency": "exalted",
+            "url": "https://example.com/a?b=1&c=2",
+            "stats": {
+                "TotalDPS": 1072,
+                "TotalEHP": 4100,
+                "Str": 85,
+                "ReqStr": 80,
+                "FireResist": 75,
+                "ColdResist": 75,
+                "ChaosResist": 10,
+            },
+            "review": {
+                "reason": "Raises both damage and survivability for little.",
+                "positives": ["Adds damage, life and chaos resistance at once."],
+                "negatives": ["Replaces your current ring, so you lose its 20 mana."],
+            },
+        },
+        {
+            "text": "Rarity: RARE\nSample Coil\nRuby Ring\nItem Level: 40\nLevelReq: 30\n"
+            "Implicits: 0\n20% increased Attack Damage\nCorrupted",
+            "amount": 1,
+            "currency": "chaos",
+            "url": "https://example.com/b",
+            "stats": {
+                "TotalDPS": 1050,
+                "TotalEHP": 3800,
+                "Str": 68,
+                "ReqStr": 80,
+                "FireResist": 60,
+                "ColdResist": 70,
+                "ChaosResist": 0,
+            },
+        },
+    ],
+}
+
+
+def test_page_matches_the_sample_in_the_repo(tmp_path):
+    """Open tests/fixtures/trade_page_sample.html in a browser to see the format.
+
+    After a wanted change to the page, rewrite the sample with
+    write_page(SAMPLE_PAGE, SAMPLE) and look at it again.
+    """
+    page = tmp_path / "page.html"
+    write_page(page, SAMPLE)
+    assert page.read_text(encoding="utf-8") == SAMPLE_PAGE.read_text(encoding="utf-8")
+
+
+def cards(tmp_path, *items):
+    page = tmp_path / "page.html"
+    write_page(page, {**SAMPLE, "items": list(items)})
+    return page.read_text(encoding="utf-8").split("<section")[1:]
+
+
+def test_card_is_name_link_then_five_rows_with_stats_together(tmp_path):
+    card = cards(tmp_path, SAMPLE["items"][0])[0]
+    assert re.findall(r"<th>(.*?)</th>", card) == [
+        "Price",
+        "Stats",
+        "Why",
+        "Good",
+        "Bad",
+    ]
+    assert card.index("<h2>1. Sample Loop</h2>") < card.index("b=1&amp;c=2") < card.index("<table>")
+    stats = re.search(r"<th>Stats</th><td>(.*?)</td>", card)[1].split("<br>")
+    assert stats == [
+        "Rare Amethyst Ring",
+        "Item Level: 67",
+        "LevelReq: 50",
+        "+10% to Chaos Resistance",
+        "+60 to maximum Life",
+        "12% increased Attack Damage &lt;test&gt;",
+    ]
+
+
+def test_header_has_the_number_and_why_has_the_reason(tmp_path):
+    page = "".join(cards(tmp_path, *SAMPLE["items"]))
+    assert re.findall("<h2>(.*?)</h2>", page) == ["1. Sample Loop", "2. Sample Coil"]
+    assert re.findall("<th>Why</th><td>(.*?)</td>", page) == [
+        "Raises both damage and survivability for little.",
+        "+5.0% main skill damage for 1 chaos.",
+    ]
+
+
+def test_negatives_say_what_the_build_must_change(tmp_path):
+    card = cards(tmp_path, SAMPLE["items"][1])[0]
+    listed = re.search(r'<ul class="negatives">(.*?)</ul>', card)[1]
+    assert re.findall("<li>(.*?)</li>", listed) == [
+        "Leaves you short of 12 Str (3 attribute passives): change passives to match, "
+        "or get it from another item.",
+        "Lowers resistance: Fire by 15 to 60% and Cold by 5 to 70%. Make it up on another item.",
+        "Costs you 5.0% effective health.",
+    ]
+
+
+def test_written_review_never_hides_a_warning(tmp_path):
+    review = {"reason": "S", "positives": ["1", "2", "3", "4"], "negatives": ["mine"]}
+    item = {**SAMPLE["items"][1], "review": review}
+    item["stats"] = {**item["stats"], "TotalEHP": 4000, "FireResist": 75, "ColdResist": 75}
+    card = cards(tmp_path, item)[0]
+    assert "<th>Why</th><td>S</td>" in card and "<li>4</li>" not in card
+    assert card.index("short of 12 Str") < card.index("<li>mine</li>")
+
+
+def test_search_keeps_only_the_most_valuable_stats(lua):
+    lua.execute(
+        """
+        generator = trader.tradeQueryGenerator
+        function generator:FinishQuery() sent = self.modWeights end
+        function weights()
+          return { { id = "low", meanStatDiff = 1, weight = 1 },
+                   { id = "top", meanStatDiff = 9, weight = 1 },
+                   { id = "mid", meanStatDiff = 5, weight = 1 } }
+        end
+        call("trade_open")
+        assert(call("trade_search", { slot = "Ring 2", league = "Standard", max_stats = 2 }))
+        generator.modWeights = weights(); generator:FinishQuery()
+        """
+    )
+    assert [m["id"] for m in lua.eval("sent").values()] == ["top", "mid"]
+    lua.execute(
+        """
+        finish(2)
+        assert(call("trade_search", { slot = "Ring 2", league = "Standard" }))
+        generator.modWeights = weights(); generator:FinishQuery()
+        """
+    )
+    assert len(lua.eval("sent")) == 3
+
+
+class FakePoB:
+    """Refuses a search as too complex until it asks for few enough stats."""
+
+    def __init__(self, allowed, notice="Query is too complex."):
+        self.allowed, self.notice, self.tried = allowed, notice, []
+
+    def ping(self):
+        return {"build_name": "B"}
+
+    def _send_command(self, name, params=None):
+        if name == "trade_search":
+            self.tried.append(params["max_stats"])
+        ok = bool(self.tried) and self.tried[-1] <= self.allowed
+        return {
+            "get_calcs": {"level": 60},
+            "trade_state": {
+                "leagues": ["L"],
+                "phase": "done" if ok else "failed",
+                "notice": "" if ok else self.notice,
+            },
+            "trade_results": {"items": []},
+        }.get(name, {})
+
+
+def trade_args(**changes):
+    values = dict(build=None, max_level=None, slot="Ring 2", league="L", max_price=None)
+    values.update(currency=None, required=[], timeout=1, limit=1, max_stats=None)
+    return pob_trade.argparse.Namespace(**{**values, **changes})
+
+
+def test_search_asks_for_fewer_stats_while_the_site_refuses():
+    pob = FakePoB(allowed=16)
+    assert pob_trade.search(pob, trade_args())["items"] == []
+    assert pob.tried == [24, 16]
+
+
+def test_search_does_not_repeat_other_failures_or_a_chosen_cap():
+    pob = FakePoB(allowed=0, notice="Rate limited")
+    with pytest.raises(SystemExit, match="Rate limited"):
+        pob_trade.search(pob, trade_args())
+    assert pob.tried == [24]
+    pob = FakePoB(allowed=0)
+    with pytest.raises(SystemExit, match="too complex"):
+        pob_trade.search(pob, trade_args(max_stats=20))
+    assert pob.tried == [20]
+
+
+def encode(query):
+    packed = pob_trade.gzip.compress(pob_trade.json.dumps(query).encode())
+    return pob_trade.base64.urlsafe_b64encode(packed).decode().rstrip("=")
+
+
+def decode(url):
+    code = url.rsplit("/", 1)[1]
+    raw = pob_trade.base64.urlsafe_b64decode(code + "=" * (-len(code) % 4))
+    return pob_trade.json.loads(pob_trade.gzip.decompress(raw))
+
+
+@pytest.mark.parametrize("category", [{"option": "jewel"}, None])
+def test_link_keeps_only_seller_category_and_price(category):
+    query = {
+        "status": {"option": "securable"},
+        "stats": [{"type": "weight", "filters": [{"id": f"s{n}"} for n in range(24)]}],
+        "filters": {
+            "req_filters": {"filters": {"lvl": {"max": 64}}},
+            "trade_filters": {
+                "filters": {"account": {"input": "A#1"}, "price": {"max": 43, "option": "chaos"}}
+            },
+        },
+    }
+    if category:
+        query["filters"]["type_filters"] = {"filters": {"category": category}}
+    base = "https://www.pathofexile.com/trade2/search/poe2/My%20League/"
+    item = {"url": base + encode(query), "amount": 2, "currency": "chaos"}
+    link = pob_trade.simple_link(item)
+    assert link.startswith(base)
+    short = decode(link)
+    assert short["stats"] == [{"type": "and", "filters": []}]
+    price = {"option": "chaos", "min": 2, "max": 2}
+    trade = {"filters": {"account": {"input": "A#1"}, "price": price}}
+    expected = {"trade_filters": trade}
+    if category:
+        expected["type_filters"] = {"filters": {"category": category}}
+    assert short["filters"] == expected

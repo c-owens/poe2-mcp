@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sample page: Ring 2 (made-up items)</title>
+<style>
+:root{color-scheme:dark;--page:#1f1e1d;--card:#292826;--line:#403e3a;--text:#e8e6dc;--dim:#aaa79c}
+body{margin:0 auto;padding:24px 16px;max-width:720px;background:var(--page);color:var(--text);
+font:16px/1.5 system-ui,sans-serif}
+h1{font-size:18px;font-weight:600;color:var(--dim);margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px;
+margin:0 0 20px}
+h2{font-size:26px;line-height:1.2;margin:0 0 4px;color:#ecd98a}
+a{color:#8ab8f0}
+table{width:100%;border-collapse:collapse;margin:14px 0}
+th,td{text-align:left;vertical-align:top;padding:6px 0;border-top:1px solid var(--line)}
+th{width:130px;padding-right:12px;font-weight:400;color:var(--dim)}
+ul{margin:0;padding-left:20px}
+.positives li::marker{color:#8fce9a}
+.negatives li::marker{color:#f0a08a}
+</style>
+<h1>Sample page: Ring 2 (made-up items)</h1>
+<section class="card">
+<h2>1. Sample Loop</h2>
+<a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener">Open on trade site</a>
+<table>
+<tr><th>Price</th><td>2 exalted</td></tr>
+<tr><th>Stats</th><td>Rare Amethyst Ring<br>Item Level: 67<br>LevelReq: 50<br>+10% to Chaos Resistance<br>+60 to maximum Life<br>12% increased Attack Damage &lt;test&gt;</td></tr>
+<tr><th>Why</th><td>Raises both damage and survivability for little.</td></tr>
+<tr><th>Good</th><td><ul class="positives"><li>Adds damage, life and chaos resistance at once.</li></ul></td></tr>
+<tr><th>Bad</th><td><ul class="negatives"><li>Replaces your current ring, so you lose its 20 mana.</li></ul></td></tr>
+</table>
+</section>
+<section class="card">
+<h2>2. Sample Coil</h2>
+<a href="https://example.com/b" target="_blank" rel="noopener">Open on trade site</a>
+<table>
+<tr><th>Price</th><td>1 chaos</td></tr>
+<tr><th>Stats</th><td>Rare Ruby Ring<br>Item Level: 40<br>LevelReq: 30<br>20% increased Attack Damage<br>Corrupted</td></tr>
+<tr><th>Why</th><td>+5.0% main skill damage for 1 chaos.</td></tr>
+<tr><th>Good</th><td><ul class="positives"><li>+5.0% main skill damage.</li></ul></td></tr>
+<tr><th>Bad</th><td><ul class="negatives"><li>Leaves you short of 12 Str (3 attribute passives): change passives to match, or get it from another item.</li><li>Lowers resistance: Fire by 15 to 60% and Cold by 5 to 70%. Make it up on another item.</li><li>Costs you 5.0% effective health.</li></ul></td></tr>
+</table>
+</section>
+</html>
