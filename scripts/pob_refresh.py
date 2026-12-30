@@ -8,7 +8,13 @@ PoB pauses while its window is visible but unfocused, and keeps running while
 the window is hidden. Unless PoB has focus, its window is hidden for the few
 seconds this takes, then shown again without taking focus (Windows only).
 
-Usage: python scripts/pob_refresh.py [--character NAME] [--build NAME] [--wait SECONDS]
+The import does not say how far the campaign has got, so PoB guesses the
+elemental resistance penalty from level and passive points, and each import
+resets it. If the resistances do not match the game's character sheet, pass the
+real penalty, e.g. --penalty 50 for -50%.
+
+Usage: python scripts/pob_refresh.py [--character NAME] [--build NAME] [--penalty PERCENT]
+                                     [--wait SECONDS]
 """
 
 import argparse
@@ -29,6 +35,8 @@ STATS = (
     "level Life Mana ManaRegen EnergyShield Armour Evasion FireResist ColdResist LightningResist "
     "ChaosResist Str Dex Int Spirit HitChance AverageDamage TotalDPS TotalEHP"
 ).split()
+
+DEFAULT_PENALTY = -60  # what PoB uses when the build does not set one
 
 
 @contextlib.contextmanager
@@ -64,7 +72,7 @@ def awake_pob(wait):
 
 
 def snapshot(pob):
-    """Return the open build's (stats, items by slot, skills, main group, character hash)."""
+    """Return the open build's (stats, items by slot, skills, main group, character hash, penalty)."""
     result = pob._send_command("get_build", {"format": "xml"})
     root = ET.fromstring(result.get("xml") or result.get("build") or result.get("data"))
     items = {}
@@ -85,7 +93,21 @@ def snapshot(pob):
     imported = root.find("Import")
     char_hash = imported.get("lastCharacterHash") if imported is not None else None
     main_group = root.find("Build").get("mainSocketGroup")
-    return pob._send_command("get_calcs"), gear, skills, main_group, char_hash
+    calcs = pob._send_command("get_calcs")
+    return calcs, gear, skills, main_group, char_hash, resistance_penalty(root)
+
+
+def resistance_penalty(root):
+    """Return the elemental resistance penalty the build uses, e.g. -40."""
+    config = root.find("Config")
+    if config is None:
+        return DEFAULT_PENALTY
+    active = config.get("activeConfigSet")
+    chosen = next((s for s in config.iter("ConfigSet") if s.get("id") == active), config)
+    for entry in chosen.iter("Input"):
+        if entry.get("name") == "resistancePenalty":
+            return int(float(entry.get("number")))
+    return DEFAULT_PENALTY
 
 
 def plain(text):
@@ -131,6 +153,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build", help="stop unless the open PoB build has this name")
     ap.add_argument("--character", help="default: the character last imported into this build")
+    ap.add_argument(
+        "--penalty",
+        type=int,
+        choices=range(0, 61, 10),
+        help="elemental resistance penalty in percent; default: PoB's guess",
+    )
     ap.add_argument("--wait", type=float, default=30, help="seconds to wait for PoB to answer")
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
@@ -157,11 +185,15 @@ def refresh(pob, args):
     wait_import(pob, "Passive tree and jewels successfully imported")
     pob._send_command("import_run", {"what": "items"})
     wait_import(pob, "Items and skills successfully imported")
+    if args.penalty is not None:
+        pob.set_config_input("resistancePenalty", -args.penalty)
     time.sleep(1.5)  # let PoB recalculate
     after = snapshot(pob)
 
     print(f"Main socket group: {before[3]} -> {after[3]} ({after[0].get('MainSkill')})")
-    changed = False
+    source = "Path of Building's guess" if args.penalty is None else "set by --penalty"
+    print(f"Elemental resistance penalty: {before[5]}% -> {after[5]}% ({source})")
+    changed = before[5] != after[5]
     for key in STATS:
         a, b = before[0].get(key), after[0].get(key)
         if a != b:
